@@ -166,7 +166,7 @@ def check_turn(game):
     return None
 
 
-def create_game(mode="classic", online=False, public=False):
+def create_game(mode="classic", online=False, public=False, bot=None, bot_level="medium"):
     game_id = str(uuid.uuid4())[:8]
     board = chess.Board()
     games[game_id] = {
@@ -508,13 +508,32 @@ def _before():
 def _after(exc):
     if g.pop('locked', False):
         games_lock.release()
+
+LOBBY_TIMEOUT = 60          # seconds a waiting online game may sit unused
+IDLE_TIMEOUT = 2 * 3600     # any other game: 2 hours
+
 def cleanup_loop():
     while True:
-        time.sleep(300)
-        cutoff = time.time() - 2 * 3600
-        for gid, gm in list(games.items()):
-            if gm["last_active"] < cutoff:
-                games.pop(gid, None)
+        time.sleep(10)
+        now = time.time()
+        with games_lock:
+            for gid, gm in list(games.items()):
+                idle = now - gm["last_active"]
+                waiting = gm.get("online") and gm["players"]["black"] is None
+                if idle > IDLE_TIMEOUT or (waiting and idle > LOBBY_TIMEOUT):
+                    games.pop(gid, None)
+
+threading.Thread(target=cleanup_loop, daemon=True).start()        
+def cleanup_loop():
+    while True:
+        time.sleep(10)
+        now = time.time()
+        with games_lock:
+            for gid, gm in list(games.items()):
+                idle = now - gm["last_active"]
+                waiting = gm.get("online") and gm["players"]["black"] is None
+                if idle > IDLE_TIMEOUT or (waiting and idle > LOBBY_TIMEOUT):
+                    games.pop(gid, None)
 
 threading.Thread(target=cleanup_loop, daemon=True).start()
 
@@ -541,7 +560,7 @@ def create_game_route():
         online = public = False
     else:
         online = request.form.get('online') == '1'
-        public = online and request.form.get('public') == '1'
+        public = online
 
     game_id = create_game(mode, online, public, bot, level)
     return redirect(url_for('game', game_id=game_id))
@@ -910,14 +929,16 @@ def join_by_code():
 @app.route('/api/open-games')
 def open_games():
     out = []
+    now = time.time()
     for gid, gm in list(games.items()):
         if (gm["online"] and gm.get("public")
                 and gm["players"]["white"] is not None
-                and gm["players"]["black"] is None):
+                and gm["players"]["black"] is None
+                and now - gm["last_active"] <= LOBBY_TIMEOUT):
             out.append({
                 "id": gid,
                 "mode": GAME_MODES[gm["mode"]]["name"],
-                "age": int(time.time() - gm["created"]),
+                "age": int(now - gm["created"]),
             })
     return jsonify(out)
 
