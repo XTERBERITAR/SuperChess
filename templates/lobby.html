@@ -70,6 +70,21 @@
                         <input type="checkbox" name="online" value="1"> 🌐 Play on 2 devices
                         <input type="checkbox" name="public" value="1"> Multiplayer
                     </label>
+                    <label style="display:block;margin-bottom:6px;font-size:0.9rem;cursor:pointer">
+                        <input type="checkbox" name="vs_bot" value="1"> 🤖 Play vs bot
+                    </label>
+                    <div style="margin-bottom:10px">
+                        <select name="bot_level">
+                            <option value="easy">Easy</option>
+                            <option value="medium" selected>Medium</option>
+                            <option value="hard">Hard</option>
+                        </select>
+                        <select name="play_as">
+                            <option value="white">Play as White</option>
+                            <option value="black">Play as Black</option>
+                            <option value="random">Random side</option>
+                        </select>
+                    </div>
                     <button type="submit" class="play-btn">Play</button>
                 </form>
             </div>
