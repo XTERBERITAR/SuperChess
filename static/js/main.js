@@ -379,6 +379,11 @@ async function fetchGameState() {
 async function pollState() {
     try {
         const state = await fetchState();
+        if (state?.error === 'Game not found') {
+            showNotification('⌛ This game expired', '#e74c3c', 2500);
+            setTimeout(() => { window.location.href = '/'; }, 2500);
+            return;
+        }
         if (!state || state.error) return;
         if (JSON.stringify(state) === lastSnapshot) return;
         selectedSquare = null;
