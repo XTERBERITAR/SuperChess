@@ -1,13 +1,17 @@
 from flask import Flask, jsonify, render_template, request, redirect, url_for, session, Response, g
 from werkzeug.middleware.proxy_fix import ProxyFix
+from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.exc import IntegrityError
+from werkzeug.security import generate_password_hash, check_password_hash
 import os
+import io
+import re
 import time
 import threading
 import chess
 import uuid
 import random
 import socket
-import io
 import qrcode
 import qrcode.image.svg
 
@@ -16,66 +20,57 @@ app.secret_key = os.environ.get("SECRET_KEY", "dev-only-change-me")
 # Correct scheme/host when running behind a proxy or tunnel (Render, Cloudflare, etc.)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+db_url = os.environ.get("DATABASE_URL", "sqlite:///superchess.db")
+# Render gives postgres://..., SQLAlchemy needs the driver name
+if db_url.startswith("postgres://"):
+    db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
+elif db_url.startswith("postgresql://"):
+    db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
+app.config["SQLALCHEMY_DATABASE_URI"] = db_url
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True}
+
+db = SQLAlchemy(app)
+
+
+class User(db.Model):
+    __tablename__ = "users"
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(20), nullable=False)
+    username_lower = db.Column(db.String(20), unique=True, nullable=False)
+    pw_hash = db.Column(db.String(255), nullable=False)
+    wins = db.Column(db.Integer, default=0, nullable=False)
+    losses = db.Column(db.Integer, default=0, nullable=False)
+    draws = db.Column(db.Integer, default=0, nullable=False)
+    bot_wins = db.Column(db.Integer, default=0, nullable=False)
+    bot_losses = db.Column(db.Integer, default=0, nullable=False)
+    bot_draws = db.Column(db.Integer, default=0, nullable=False)
+    created = db.Column(db.DateTime, server_default=db.func.now())
+
+
+with app.app_context():
+    db.create_all()          # creates the table on first start
+
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
+
+
+def current_user():
+    uid = session.get("uid")
+    return db.session.get(User, uid) if uid else None
+
+
+@app.context_processor
+def inject_user():
+    return {"me": current_user()}
+
+
+def safe_next():
+    n = request.values.get("next", "")
+    return n if n.startswith("/") and not n.startswith("//") else url_for("lobby")
+
 games = {}
-
-def get_lan_ip():
-    """Best-guess LAN IP so the other device can connect."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("10.255.255.255", 1))
-        return s.getsockname()[0]
-    except Exception:
-        return "127.0.0.1"
-    finally:
-        s.close()
-
-
-def get_player_id():
-    if "pid" not in session:
-        session["pid"] = uuid.uuid4().hex
-    return session["pid"]
-
-
-def claim_seat(game):
-    """Assign this browser a seat (called when the game page loads)."""
-    if not game["online"]:
-        return "both"
-    pid = get_player_id()
-    p = game["players"]
-    if p["white"] == pid:
-        return "white"
-    if p["black"] == pid:
-        return "black"
-    if p["white"] is None:
-        p["white"] = pid
-        return "white"
-    if p["black"] is None:
-        p["black"] = pid
-        return "black"
-    return "spectator"
-
-
-def my_color(game):
-    """Look up this browser's seat without claiming one."""
-    if not game["online"]:
-        return "both"
-    pid = session.get("pid")
-    if pid and game["players"]["white"] == pid:
-        return "white"
-    if pid and game["players"]["black"] == pid:
-        return "black"
-    return "spectator"
-
-
-def check_turn(game):
-    """Returns an error response if this player may not act right now."""
-    if not game["online"]:
-        return None
-    if game["players"]["black"] is None:
-        return jsonify({"error": "Waiting for opponent to join"}), 403
-    if my_color(game) != game["turn"]:
-        return jsonify({"error": "It's not your turn"}), 403
-    return None
 
 # ─── Power-up definitions ───────────────────────────────────────────────────
 POWERUPS = {
@@ -154,13 +149,88 @@ GAME_MODES = {
     }
 }
 
+# ─── Bot ────────────────────────────────────────────────────────────────────
+PIECE_VALUES = {chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330,
+                chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 0}
+MATE = 99999
+BOT_DEPTH = {"easy": 1, "medium": 2, "hard": 3}
 
-def create_game(mode="classic", online=False, public=False):
+def get_lan_ip():
+    """Best-guess LAN IP so the other device can connect."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def get_player_id():
+    if "pid" not in session:
+        session["pid"] = uuid.uuid4().hex
+    return session["pid"]
+
+
+def claim_seat(game):
+    """Assign this browser a seat (called when the game page loads)."""
+    if not game["online"]:
+        return "both"
+    pid = get_player_id()
+    p = game["players"]
+    if p["white"] == pid:
+        seat = "white"
+    elif p["black"] == pid:
+        seat = "black"
+    elif p["white"] is None:
+        p["white"] = pid
+        seat = "white"
+    elif p["black"] is None:
+        p["black"] = pid
+        seat = "black"
+    else:
+        return "spectator"
+    game.setdefault("users", {"white": None, "black": None})[seat] = session.get("uid")
+    return seat
+
+
+def my_color(game):
+    """Look up this browser's seat without claiming one."""
+    if game.get("bot"):                       # vs bot: you are the other colour
+        return "white" if game["bot"] == "black" else "black"
+    if not game.get("online"):
+        return "both"
+    pid = session.get("pid")
+    if pid and game["players"]["white"] == pid:
+        return "white"
+    if pid and game["players"]["black"] == pid:
+        return "black"
+    return "spectator"
+
+
+def check_turn(game):
+    if game.get("bot"):
+        if game["turn"] == game["bot"]:
+            return jsonify({"error": "Wait for the bot to move"}), 403
+        return None
+    if not game.get("online"):
+        return None
+    if game["players"]["black"] is None:
+        return jsonify({"error": "Waiting for opponent to join"}), 403
+    if my_color(game) != game["turn"]:
+        return jsonify({"error": "It's not your turn"}), 403
+    return None
+
+
+def create_game(mode="classic", online=False, public=False, bot=None, bot_level="medium"):
     game_id = str(uuid.uuid4())[:8]
     board = chess.Board()
     games[game_id] = {
         "online": online,
         "public": public,
+        "bot": bot,                  # "white" / "black" / None
+        "bot_level": bot_level,
         "created": time.time(),
         "last_active": time.time(),
         "board_obj": board,
@@ -182,16 +252,20 @@ def create_game(mode="classic", online=False, public=False):
         "captured_pieces": {"white": [], "black": []},  # pieces captured FROM each side
         "pending_powerup": None,   # {"type": ..., "player": ..., "stage": ...}
         "last_event": None,        # for frontend notifications
+        "users": {"white": None, "black": None},   # seat -> user id
+        "recorded": False,                          # result saved yet?
     }
     roll_dice(games[game_id])   # <-- new: white's first roll
     return game_id
 
 
 def award_powerup(game, player):
-    """Give a random power-up to the player (max 3 in hand)."""
+    """Give a random power-up (max 3 in hand). The bot never gets Teleport."""
     hand = game["powerup_hands"][player]
     if len(hand) < 3:
-        pu = random.choice(POWERUP_KEYS)
+        pool = [k for k in POWERUP_KEYS
+                if not (game.get("bot") == player and k == "teleport")]
+        pu = random.choice(pool)
         hand.append(pu)
         return pu
     return None
@@ -267,6 +341,215 @@ def ensure_dice_valid(game):
     if not any(board.piece_type_at(m.from_square) == pt for m in playable_moves(game)):
         roll_dice(game)
 
+def evaluate(board):
+    """Score from the point of view of the side to move."""
+    score = 0
+    for sq, p in board.piece_map().items():
+        v = PIECE_VALUES[p.piece_type]
+        f, r = chess.square_file(sq), chess.square_rank(sq)
+        if p.piece_type in (chess.PAWN, chess.KNIGHT, chess.BISHOP):
+            v += int(8 * (3.5 - max(abs(f - 3.5), abs(r - 3.5))))   # centre bonus
+        if p.piece_type == chess.PAWN:
+            v += 4 * (r if p.color == chess.WHITE else 7 - r)        # advance bonus
+        score += v if p.color == board.turn else -v
+    return score
+
+
+def move_order(board, m):
+    score = 0
+    if board.is_capture(m):
+        victim = board.piece_type_at(m.to_square) or chess.PAWN      # en passant
+        attacker = board.piece_type_at(m.from_square)
+        score += 10 * PIECE_VALUES[victim] - PIECE_VALUES[attacker]
+    if m.promotion:
+        score += 800
+    return score
+
+
+def quiesce(board, alpha, beta, qdepth=4):
+    """Keep searching captures so the bot doesn't stop mid-exchange."""
+    if board.is_check() and not any(board.legal_moves):
+        return -MATE
+    stand = evaluate(board)
+    if qdepth == 0 or stand >= beta:
+        return stand
+    alpha = max(alpha, stand)
+    caps = [m for m in board.legal_moves if board.is_capture(m)]
+    caps.sort(key=lambda m: move_order(board, m), reverse=True)
+    for m in caps:
+        board.push(m)
+        score = -quiesce(board, -beta, -alpha, qdepth - 1)
+        board.pop()
+        if score >= beta:
+            return score
+        alpha = max(alpha, score)
+    return alpha
+
+
+def negamax(board, depth, alpha, beta):
+    if depth == 0:
+        return quiesce(board, alpha, beta)
+    moves = list(board.legal_moves)
+    if not moves:
+        return (-MATE - depth) if board.is_check() else 0
+    moves.sort(key=lambda m: move_order(board, m), reverse=True)
+    best = -10**9
+    for m in moves:
+        board.push(m)
+        score = -negamax(board, depth - 1, -beta, -alpha)
+        board.pop()
+        best = max(best, score)
+        alpha = max(alpha, score)
+        if alpha >= beta:
+            break
+    return best
+
+
+def bot_candidate_moves(game):
+    """Moves the bot is allowed to play: respects dice, freeze and shield."""
+    board = game["board_obj"]
+    moves = playable_moves(game)
+    if uses_dice(game) and game["dice_roll"]:
+        pt = DICE_FACES[game["dice_roll"]["value"]]["piece_type"]
+        moves = [m for m in moves if board.piece_type_at(m.from_square) == pt]
+    moves = [m for m in moves if m.promotion in (None, chess.QUEEN)]
+    return moves or list(board.legal_moves)
+
+
+def bot_choose_move(game, moves, level):
+    depth = BOT_DEPTH.get(level, 2)
+    board = game["board_obj"].copy(stack=False)
+    best, best_score = [], -10**9
+    for m in moves:
+        board.push(m)
+        if board.is_checkmate():
+            return m                                   # take a mate in one
+        score = -negamax(board, depth - 1, -10**9, 10**9)
+        board.pop()
+        if level == "easy":
+            score += random.randint(-150, 150)         # makes it blunder sometimes
+        if score > best_score:
+            best, best_score = [m], score
+        elif score == best_score:
+            best.append(m)
+    return random.choice(best)
+
+
+def bot_use_powerup(game):
+    """The bot may play ONE power-up before its move (like a human can)."""
+    if not GAME_MODES[game["mode"]].get("uses_powerups"):
+        return
+    bot = game["bot"]
+    hand = game["powerup_hands"][bot]
+    if not hand or random.random() > 0.7:
+        return
+
+    board = game["board_obj"]
+    me = chess.WHITE if bot == "white" else chess.BLACK
+    foe = not me
+    pieces = board.piece_map().items()
+    mine = [(sq, p) for sq, p in pieces if p.color == me and p.piece_type != chess.KING]
+    theirs = [(sq, p) for sq, p in pieces if p.color == foe and p.piece_type != chess.KING]
+    value = lambda item: PIECE_VALUES[item[1].piece_type]
+
+    def finish(pu, name):
+        hand.remove(pu)
+        game["board"] = board.fen()
+        game["last_event"] = {"type": "powerup_used", "powerup": pu,
+                              "player": bot, "square": name}
+        ensure_dice_valid(game)
+        _update_status(game, board)
+
+    # Bomb: destroy their best piece (not if it would leave their king in check)
+    if "bomb" in hand and theirs:
+        sq, p = max(theirs, key=value)
+        if PIECE_VALUES[p.piece_type] >= 320:
+            board.remove_piece_at(sq)
+            ksq = board.king(foe)
+            if ksq is not None and board.is_attacked_by(me, ksq):
+                board.set_piece_at(sq, p)              # undo, illegal position
+            else:
+                name = chess.SQUARE_NAMES[sq]
+                game["shielded_squares"].pop(name, None)
+                game["frozen_squares"].pop(name, None)
+                return finish("bomb", name)
+
+    # Shield: protect my most valuable attacked piece
+    if "shield" in hand:
+        hit = [(sq, p) for sq, p in mine
+               if board.is_attacked_by(foe, sq)
+               and chess.SQUARE_NAMES[sq] not in game["shielded_squares"]]
+        if hit:
+            sq, _ = max(hit, key=value)
+            name = chess.SQUARE_NAMES[sq]
+            game["shielded_squares"][name] = 2
+            return finish("shield", name)
+
+    # Freeze: lock their strongest piece
+    if "freeze" in hand:
+        free = [(sq, p) for sq, p in theirs
+                if chess.SQUARE_NAMES[sq] not in game["frozen_squares"]]
+        if free:
+            sq, _ = max(free, key=value)
+            name = chess.SQUARE_NAMES[sq]
+            game["frozen_squares"][name] = 2
+            return finish("freeze", name)
+
+    # Resurrect: same rule as the player version
+    if "resurrect" in hand and game["captured_pieces"][bot]:
+        back = 0 if bot == "white" else 7
+        for f in range(8):
+            sq = chess.square(f, back)
+            if board.piece_at(sq) is None:
+                board.set_piece_at(sq, chess.Piece(chess.PAWN, me))
+                return finish("resurrect", chess.SQUARE_NAMES[sq])
+
+
+def bot_play(game):
+    game["last_event"] = None
+    bot_use_powerup(game)
+    if game_over(game):
+        return
+    moves = bot_candidate_moves(game)
+    if not moves:
+        return
+    move = bot_choose_move(game, moves, game.get("bot_level", "medium"))
+    apply_move(game, move)
+
+def apply_move(game, move):
+    """Apply an already-validated move and advance the game (player or bot)."""
+    board = game["board_obj"]
+
+    captured = board.piece_at(move.to_square)
+    if captured:
+        cap_owner = "white" if captured.color == chess.WHITE else "black"
+        game["captured_pieces"][cap_owner].append(captured.symbol())
+
+    dest_name = chess.SQUARE_NAMES[move.to_square]
+    src_name = chess.SQUARE_NAMES[move.from_square]
+    if dest_name in game["shielded_squares"]:
+        del game["shielded_squares"][dest_name]
+    if src_name in game["shielded_squares"]:
+        game["shielded_squares"][dest_name] = game["shielded_squares"].pop(src_name)
+    if src_name in game["frozen_squares"]:
+        del game["frozen_squares"][src_name]
+
+    board.push(move)
+
+    current_player = game["turn"]
+    game["move_count"][current_player] = game["move_count"].get(current_player, 0) + 1
+    game["board"] = board.fen()
+    game["turn"] = "black" if current_player == "white" else "white"
+    tick_effects(game)
+
+    if GAME_MODES[game["mode"]].get("uses_powerups") and game["move_count"][current_player] % 3 == 0:
+        awarded = award_powerup(game, current_player)
+        if awarded:
+            game["last_event"] = {"type": "powerup_awarded", "player": current_player, "powerup": awarded}
+
+    _update_status(game, board)
+    roll_dice(game)
+
 # ─── Routes ─────────────────────────────────────────────────────────────────
 
 games_lock = threading.RLock()
@@ -284,13 +567,32 @@ def _before():
 def _after(exc):
     if g.pop('locked', False):
         games_lock.release()
+
+LOBBY_TIMEOUT = 60          # seconds a waiting online game may sit unused
+IDLE_TIMEOUT = 2 * 3600     # any other game: 2 hours
+
 def cleanup_loop():
     while True:
-        time.sleep(300)
-        cutoff = time.time() - 2 * 3600
-        for gid, gm in list(games.items()):
-            if gm["last_active"] < cutoff:
-                games.pop(gid, None)
+        time.sleep(10)
+        now = time.time()
+        with games_lock:
+            for gid, gm in list(games.items()):
+                idle = now - gm["last_active"]
+                waiting = gm.get("online") and gm["players"]["black"] is None
+                if idle > IDLE_TIMEOUT or (waiting and idle > LOBBY_TIMEOUT):
+                    games.pop(gid, None)
+
+threading.Thread(target=cleanup_loop, daemon=True).start()        
+def cleanup_loop():
+    while True:
+        time.sleep(10)
+        now = time.time()
+        with games_lock:
+            for gid, gm in list(games.items()):
+                idle = now - gm["last_active"]
+                waiting = gm.get("online") and gm["players"]["black"] is None
+                if idle > IDLE_TIMEOUT or (waiting and idle > LOBBY_TIMEOUT):
+                    games.pop(gid, None)
 
 threading.Thread(target=cleanup_loop, daemon=True).start()
 
@@ -304,9 +606,25 @@ def create_game_route():
     mode = request.form.get('mode', 'classic')
     if mode not in GAME_MODES:
         mode = 'classic'
-    online = request.form.get('online') == '1'
-    public = online and request.form.get('public') == '1'
-    game_id = create_game(mode, online, public)
+
+    bot, level = None, "medium"
+    if request.form.get('vs_bot') == '1':
+        level = request.form.get('bot_level', 'medium')
+        if level not in BOT_DEPTH:
+            level = 'medium'
+        side = request.form.get('play_as', 'white')
+        if side not in ('white', 'black'):
+            side = random.choice(['white', 'black'])
+        bot = 'black' if side == 'white' else 'white'
+        online = public = False
+    else:
+        online = request.form.get('online') == '1'
+        public = online
+
+    game_id = create_game(mode, online, public, bot, level)
+    if bot:
+        human = "white" if bot == "black" else "black"
+        games[game_id]["users"][human] = session.get("uid")
     return redirect(url_for('game', game_id=game_id))
 
 def build_join_url(game_id):
@@ -385,6 +703,8 @@ def get_legal_moves(game_id):
 
     if game.get("online") and (game["players"]["black"] is None or my_color(game) != game["turn"]):
         return jsonify([])
+    if game.get("bot") and game["turn"] == game["bot"]:
+        return jsonify([])
 
     board = game["board_obj"]
     square_name = request.args.get('square')
@@ -450,43 +770,8 @@ def make_move(game_id):
     
     if chess.SQUARE_NAMES[move.from_square] in game["frozen_squares"]:
         return jsonify({"error": "This piece is frozen and cannot move"}), 400
-    # Track captured piece
-    captured = board.piece_at(move.to_square)
-    if captured:
-        cap_owner = "white" if captured.color == chess.WHITE else "black"
-        game["captured_pieces"][cap_owner].append(captured.symbol())
 
-    # Remove freeze/shield from moved piece's new square
-    dest_name = chess.SQUARE_NAMES[move.to_square]
-    if dest_name in game["shielded_squares"]:
-        del game["shielded_squares"][dest_name]
-    # Also move shield/freeze if piece moved away
-    src_name = chess.SQUARE_NAMES[move.from_square]
-    if src_name in game["shielded_squares"]:
-        game["shielded_squares"][dest_name] = game["shielded_squares"].pop(src_name)
-    if src_name in game["frozen_squares"]:
-        del game["frozen_squares"][src_name]
-
-    board.push(move)
-
-    current_player = game["turn"]
-    game["move_count"][current_player] = game["move_count"].get(current_player, 0) + 1
-    game["board"] = board.fen()
-
-    uses_powerups = GAME_MODES[game["mode"]].get("uses_powerups", False)
-
-    # Switch turn
-    game["turn"] = "black" if current_player == "white" else "white"
-    tick_effects(game)
-
-    # Award power-up every 3 moves per player
-    if uses_powerups and game["move_count"][current_player] % 3 == 0:
-        awarded = award_powerup(game, current_player)
-        if awarded:
-            game["last_event"] = {"type": "powerup_awarded", "player": current_player, "powerup": awarded}
-
-    _update_status(game, board)
-    roll_dice(game)                      # <-- new: next player's roll
+    apply_move(game, move)
     return jsonify(_full_state(game))
 
 
@@ -664,6 +949,40 @@ def _update_status(game, board):
         game["status"] = "check"
     else:
         game["status"] = "active"
+    if game_over(game):
+        record_result(game)
+
+def record_result(game):
+    """Update win/loss counters once per finished game."""
+    if game.get("recorded"):
+        return
+    game["recorded"] = True
+
+    users = game.get("users") or {}
+    w, b = users.get("white"), users.get("black")
+    if w is not None and w == b:          # same account on both sides: don't count
+        return
+
+    status = game["status"]
+    if status == "draw":
+        outcome = {"white": "draws", "black": "draws"}
+    elif "white wins" in status:
+        outcome = {"white": "wins", "black": "losses"}
+    else:
+        outcome = {"white": "losses", "black": "wins"}
+
+    prefix = "bot_" if game.get("bot") else ""
+    try:
+        for color in ("white", "black"):
+            uid = users.get(color)
+            if uid is None:
+                continue
+            col = prefix + outcome[color]
+            User.query.filter_by(id=uid).update({col: getattr(User, col) + 1})
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print("record_result failed:", e)
 
 def game_over(game):
     return game["status"].startswith("checkmate") or game["status"] == "draw"
@@ -690,6 +1009,9 @@ def _full_state(game):
         "online": game["online"],
         "my_color": my_color(game),
         "opponent_joined": (not game["online"]) or game["players"]["black"] is not None,
+        "vs_bot": bool(game.get("bot")),
+        "bot_color": game.get("bot"),
+        "bot_level": game.get("bot_level"),
     }
 
 @app.route('/join')
@@ -703,16 +1025,82 @@ def join_by_code():
 @app.route('/api/open-games')
 def open_games():
     out = []
+    now = time.time()
     for gid, gm in list(games.items()):
         if (gm["online"] and gm.get("public")
                 and gm["players"]["white"] is not None
-                and gm["players"]["black"] is None):
+                and gm["players"]["black"] is None
+                and now - gm["last_active"] <= LOBBY_TIMEOUT):
             out.append({
                 "id": gid,
                 "mode": GAME_MODES[gm["mode"]]["name"],
-                "age": int(time.time() - gm["created"]),
+                "age": int(now - gm["created"]),
             })
     return jsonify(out)
+
+@app.route('/api/bot-move/<game_id>', methods=['POST'])
+def bot_move(game_id):
+    if game_id not in games:
+        return jsonify({"error": "Game not found"}), 404
+    game = games[game_id]
+    # Safe to call twice: does nothing unless it really is the bot's turn
+    if game.get("bot") and game["turn"] == game["bot"] and not game_over(game):
+        bot_play(game)
+    return jsonify(_full_state(game))
+
+@app.route('/register', methods=['GET', 'POST'])
+def register():
+    error = None
+    if request.method == 'POST':
+        name = request.form.get('username', '').strip()
+        pw = request.form.get('password', '')
+        if not USERNAME_RE.match(name):
+            error = "Username: 3-20 letters, numbers or underscore."
+        elif len(pw) < 6:
+            error = "Password must be at least 6 characters."
+        elif User.query.filter_by(username_lower=name.lower()).first():
+            error = "That name is taken."
+        else:
+            u = User(username=name, username_lower=name.lower(),
+                     pw_hash=generate_password_hash(pw))
+            db.session.add(u)
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+                error = "That name is taken."
+            else:
+                session["uid"] = u.id
+                return redirect(safe_next())
+    return render_template('auth.html', mode='register', error=error)
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    error = None
+    if request.method == 'POST':
+        name = request.form.get('username', '').strip().lower()
+        pw = request.form.get('password', '')
+        u = User.query.filter_by(username_lower=name).first()
+        if u and check_password_hash(u.pw_hash, pw):
+            session["uid"] = u.id
+            return redirect(safe_next())
+        error = "Wrong name or password."
+    return render_template('auth.html', mode='login', error=error)
+
+
+@app.route('/logout', methods=['POST'])
+def logout():
+    session.pop("uid", None)
+    return redirect(url_for('lobby'))
+
+
+@app.route('/leaderboard')
+def leaderboard():
+    rows = (User.query
+            .order_by(User.wins.desc(), User.losses.asc(), User.username_lower.asc())
+            .limit(50).all())
+    return render_template('leaderboard.html', rows=rows)
 
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5001))
