@@ -137,3 +137,16 @@
 
 .mode-card[data-mode="super"] .play-btn { background: #f39c12; }
 .mode-card[data-mode="super"] .play-btn:hover { background: #d68910; }
+.user-bar { margin-bottom: 20px; color: #34495e; font-size: 0.95rem; }
+.user-bar a { color: #3498db; text-decoration: none; }
+.link-btn { background: none; border: none; color: #3498db; cursor: pointer; font-size: inherit; padding: 0; }
+
+.auth-box { max-width: 380px; margin: 60px auto; padding: 28px; background: #fff;
+            border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,.1); text-align: center; color: #2c3e50; }
+.auth-box input { display: block; width: 100%; padding: 10px; margin-bottom: 10px;
+                  border: 1px solid #ccc; border-radius: 8px; }
+.auth-error { color: #e74c3c; font-weight: 700; }
+.lb { width: 100%; border-collapse: collapse; }
+.lb th, .lb td { padding: 8px; border-bottom: 1px solid #ecf0f1; }
+.record-note { text-align: center; padding: 6px; font-size: .85rem; color: #aaa; }
+.record-note a { color: #74d7ff; }
