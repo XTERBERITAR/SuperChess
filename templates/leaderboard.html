@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SuperChess - Leaderboard</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/lobby.css">
+</head>
+<body>
+<div class="auth-box" style="max-width:640px">
+    <h1>🏆 Leaderboard</h1>
+    <table class="lb">
+        <tr><th>#</th><th>Player</th><th>W</th><th>L</th><th>D</th><th>vs bot (W/L/D)</th></tr>
+        {% for u in rows %}
+        <tr>
+            <td>{{ loop.index }}</td>
+            <td>{{ u.username }}</td>
+            <td>{{ u.wins }}</td><td>{{ u.losses }}</td><td>{{ u.draws }}</td>
+            <td>{{ u.bot_wins }}/{{ u.bot_losses }}/{{ u.bot_draws }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6">No players yet.</td></tr>
+        {% endfor %}
+    </table>
+    <p><a href="/">Back to lobby</a></p>
+</div>
+</body>
+</html>

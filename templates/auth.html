@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SuperChess - {{ 'Sign up' if mode == 'register' else 'Log in' }}</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/lobby.css">
+</head>
+<body>
+<div class="auth-box">
+    <h1>{{ 'Create account' if mode == 'register' else 'Log in' }}</h1>
+    {% if error %}<p class="auth-error">{{ error }}</p>{% endif %}
+    <form method="POST">
+        <input type="hidden" name="next" value="{{ request.values.get('next', '') }}">
+        <input name="username" placeholder="Username" maxlength="20" required autofocus>
+        <input name="password" type="password" placeholder="Password" required>
+        <button type="submit" class="play-btn">{{ 'Sign up' if mode == 'register' else 'Log in' }}</button>
+    </form>
+    <p>
+        {% if mode == 'register' %}
+            Have an account? <a href="/login?next={{ request.values.get('next', '') | urlencode }}">Log in</a>
+        {% else %}
+            New here? <a href="/register?next={{ request.values.get('next', '') | urlencode }}">Create account</a>
+        {% endif %}
+        · <a href="/">Back to lobby</a>
+    </p>
+</div>
+</body>
+</html>
