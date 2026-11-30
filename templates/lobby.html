@@ -3,11 +3,26 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#1a1a2e">
     <title>SuperChess - Lobby</title>
     <link rel="stylesheet" href="/static/css/style.css">
     <link rel="stylesheet" href="/static/css/lobby.css">
 </head>
 <body>
+    <div class="user-bar">
+        {% if me %}
+            👤 <strong>{{ me.username }}</strong>
+            · {{ me.wins }}W {{ me.losses }}L {{ me.draws }}D
+            · vs bot {{ me.bot_wins }}W {{ me.bot_losses }}L {{ me.bot_draws }}D
+            · <a href="/leaderboard">Leaderboard</a>
+            · <form action="/logout" method="POST" style="display:inline">
+                <button type="submit" class="link-btn">Log out</button>
+            </form>
+        {% else %}
+            <a href="/login">Log in</a> · <a href="/register">Create account</a>
+            · <a href="/leaderboard">Leaderboard</a>
+        {% endif %}
+    </div>
     <div class="lobby-container">
         <h1>♔ SuperChess ♚</h1>
         <p class="subtitle">Choose your game mode</p>
@@ -67,9 +82,23 @@
                 <form action="/create-game" method="POST">
                     <input type="hidden" name="mode" value="{{ mode_id }}">
                     <label style="display:block;margin-bottom:10px;font-size:0.9rem;cursor:pointer">
-                        <input type="checkbox" name="online" value="1"> 🌐 Play on 2 devices
-                        <input type="checkbox" name="public" value="1"> Multiplayer
+                        <input type="checkbox" name="online" value="1"> 🌐 Play online (2 devices / multiplayer)
                     </label>
+                    <label style="display:block;margin-bottom:6px;font-size:0.9rem;cursor:pointer">
+                        <input type="checkbox" name="vs_bot" value="1"> 🤖 Play vs bot
+                    </label>
+                    <div style="margin-bottom:10px">
+                        <select name="bot_level">
+                            <option value="easy">Easy</option>
+                            <option value="medium" selected>Medium</option>
+                            <option value="hard">Hard</option>
+                        </select>
+                        <select name="play_as">
+                            <option value="white">Play as White</option>
+                            <option value="black">Play as Black</option>
+                            <option value="random">Random side</option>
+                        </select>
+                    </div>
                     <button type="submit" class="play-btn">Play</button>
                 </form>
             </div>

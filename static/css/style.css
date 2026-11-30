@@ -145,11 +145,18 @@
     flex-wrap: wrap;
 }
 
+:root {
+    /* 68px on desktop, shrinks to fit the screen width on phones */
+    --sq: min(68px, calc((100vw - 20px) / 8));
+}
+
+body { overscroll-behavior-y: contain; }   /* stops pull-to-refresh while tapping the board */
+
 /* ── Board ── */
 .chessboard {
     display: grid;
-    grid-template-columns: repeat(8, 68px);
-    grid-template-rows: repeat(8, 68px);
+    grid-template-columns: repeat(8, var(--sq));
+    grid-template-rows: repeat(8, var(--sq));
     border: 3px solid #8b6914;
     box-shadow: 0 0 40px rgba(248,213,106,0.15), 0 8px 32px rgba(0,0,0,0.6);
     border-radius: 4px;
@@ -158,16 +165,17 @@
 }
 
 .square {
-    width: 68px;
-    height: 68px;
+    width: var(--sq);
+    height: var(--sq);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 40px;
     user-select: none;
     position: relative;
     cursor: pointer;
     transition: background 0.15s;
+    touch-action: manipulation;                 /* no double-tap zoom delay */
+    -webkit-tap-highlight-color: transparent;
 }
 
 .white-sq { background-color: #f0d9b5; }
@@ -186,8 +194,8 @@
 
 .legal-move::after {
     content: '';
-    width: 26px;
-    height: 26px;
+    width: calc(var(--sq) * 0.38);
+    height: calc(var(--sq) * 0.38);
     background-color: rgba(0, 0, 0, 0.22);
     border-radius: 50%;
     position: absolute;
@@ -325,4 +333,60 @@
 .pu-notification.show {
     opacity: 1;
     transform: translateX(-50%) translateY(0);
+}
+
+/* ───────── Mobile ───────── */
+@media (max-width: 700px) {
+    .game-header {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        padding: 8px 8px 0;
+    }
+    .game-header h1 { font-size: 1.5rem; margin: 0; }
+    .back-btn { position: static; }
+
+    #status, #dice-box { font-size: 0.85rem; padding: 6px 8px; }
+    #pu-banner { font-size: 0.85rem; }
+
+    .game-layout {
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 0 24px;
+    }
+    #board { order: 1; }
+    .powerup-panel { order: 2; width: 100%; padding: 0 10px; flex-direction: column; }
+
+    /* power-up cards become a swipeable row under the board */
+    #pu-hand {
+        display: flex;
+        gap: 10px;
+        overflow-x: auto;
+        padding-bottom: 6px;
+    }
+    .pu-card { flex: 0 0 150px; padding: 10px; }
+    .pu-desc { font-size: 0.7rem; }
+
+    .pu-notification {
+        top: 56px;
+        white-space: normal;
+        width: 90vw;
+        padding: 10px 14px;
+        font-size: 0.85rem;
+    }
+
+    .gameover-card { padding: 24px 20px; width: 88vw; }
+    .go-icon { font-size: 3.5rem; }
+    .gameover-card h2 { font-size: 1.6rem; }
+
+    #join-box { font-size: 0.8rem; word-break: break-all; }
+    #qr-img { width: 150px; height: 150px; }
+}
+
+/* Bigger tap targets on touch screens */
+@media (pointer: coarse) {
+    .pu-cancel-btn { padding: 8px 14px; font-size: 0.9rem; }
+    .go-buttons button, .go-lobby { padding: 14px 24px; }
 }
