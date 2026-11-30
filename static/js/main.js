@@ -5,6 +5,7 @@ let lastSnapshot = '';
 let lastEventKey = null;
 let lastDiceKey = null;
 let gameOverDismissed = false;
+let botBusy = false;
 
 const gameId = typeof GAME_ID !== 'undefined' ? GAME_ID : null;
 
@@ -55,6 +56,26 @@ async function cancelPowerup() {
     return res.json();
 }
 
+// ================= BOT =================
+
+async function maybeBotMove(state) {
+    if (!state.vs_bot || botBusy) return;
+    if (state.turn !== state.bot_color) return;
+    if (state.status.includes('checkmate') || state.status === 'draw') return;
+
+    botBusy = true;
+    try {
+        await new Promise(r => setTimeout(r, 600));   // short "thinking" pause
+        const res = await fetch(`/api/bot-move/${gameId}`, { method: 'POST' });
+        const next = await res.json();
+        if (!next.error) applyState(next);
+    } catch (e) {
+        console.error(e);
+    } finally {
+        botBusy = false;
+    }
+}
+
 // ================= HELPERS =================
 
 function getSquareName(index) {
@@ -71,13 +92,14 @@ function getPieceImageSrc(pieceChar) {
 // Can this device act right now?
 function canAct(state) {
     if (!state) return false;
+    if (state.vs_bot) return state.my_color === state.turn;
     if (!state.online) return true;
     return state.opponent_joined && state.my_color === state.turn;
 }
 
-// The hand to show: your own in online mode, the current player's in local mode
 function handOwner(state) {
-    return (state.online && state.my_color !== 'spectator') ? state.my_color : state.turn;
+    return ((state.online || state.vs_bot) && state.my_color !== 'spectator')
+        ? state.my_color : state.turn;
 }
 
 // One place that applies a new state to the screen
@@ -90,6 +112,7 @@ function applyState(state) {
     renderBoard(state.board, state);
     renderPowerupPanel(state);
     handleLastEvent(state);
+    maybeBotMove(state);
 }
 
 // ================= DICE =================
@@ -108,7 +131,7 @@ function renderDice(state) {
     const isNew = key !== lastDiceKey;
     lastDiceKey = key;
 
-    const who = (state.online && state.my_color === state.turn) ? 'You' : state.turn;
+    const who = ((state.online || state.vs_bot) && state.my_color === state.turn) ? 'You' : state.turn;
     const verb = who === 'You' ? 'must' : 'must';
     const note = r.rerolls > 0
         ? `<span class="dice-note">(re-rolled ${r.rerolls}×: no legal moves for those pieces)</span>`
@@ -151,7 +174,7 @@ function renderGameOver(state) {
     } else {
         const winner = state.status.includes('white wins') ? 'white' : 'black';
         const cap = winner.charAt(0).toUpperCase() + winner.slice(1);
-        const players = state.online && state.my_color !== 'spectator';
+        const players = (state.online || state.vs_bot) && state.my_color !== 'spectator';
 
         if (players && state.my_color === winner) {
             icon.textContent = '🏆';
@@ -188,6 +211,10 @@ function updateStatus(state) {
 
         if (!state.opponent_joined) text += ' | ⏳ Waiting for opponent…';
         else if (state.my_color === state.turn) text += ' | Your move!';
+    }
+    if (state.vs_bot) {
+    text += ` | You are <strong>${state.my_color}</strong> vs 🤖 ${state.bot_level} bot`;
+    if (state.turn === state.bot_color) text += ' | 🤖 thinking…';
     }
     text += ` | ${state.status}`;
 
@@ -269,7 +296,7 @@ function renderPowerupPanel(state) {
     const myTurn = canAct(state);
 
     const label = document.getElementById('pu-turn-label');
-    if (label) label.textContent = state.online ? `Your hand (${owner})` : `${owner}'s hand`;
+    if (label) label.textContent = (state.online || state.vs_bot) ? `Your hand (${owner})` : `${owner}'s hand`;
 
     // Pending instruction banner (only for the player who is acting)
     const banner = document.getElementById('pu-banner');
@@ -352,6 +379,11 @@ async function fetchGameState() {
 async function pollState() {
     try {
         const state = await fetchState();
+        if (state?.error === 'Game not found') {
+            showNotification('⌛ This game expired', '#e74c3c', 2500);
+            setTimeout(() => { window.location.href = '/'; }, 2500);
+            return;
+        }
         if (!state || state.error) return;
         if (JSON.stringify(state) === lastSnapshot) return;
         selectedSquare = null;
@@ -432,7 +464,9 @@ async function handleSquareClick(squareName) {
 
     if (state.online && state.my_color === 'spectator') return;
     if (!canAct(state)) {
-        if (state.online && !state.opponent_joined) {
+        if (state.vs_bot) {
+            showNotification('🤖 Bot is thinking…', '#3498db', 1200);
+        } else if (state.online && !state.opponent_joined) {
             showNotification('⏳ Waiting for opponent to join', '#3498db', 1500);
         } else {
             showNotification("⏳ Opponent's turn", '#3498db', 1200);
